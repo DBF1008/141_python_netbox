@@ -3,6 +3,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.routers import APIRootView
@@ -696,3 +697,70 @@ class ConnectedDeviceViewSet(ViewSet):
 
         # Connected endpoint is none or not an Interface
         raise Http404
+
+
+class CablePathIntegrityViewSet(ViewSet):
+    """
+    Provides diagnostic information about CablePath integrity anomalies including
+    stale node references, loops, endpoint type mismatches, and structural issues.
+    Supports filtering by CablePath ID and anomaly type.
+    """
+    permission_classes = [IsAuthenticatedOrLoginNotRequired]
+
+    _cablepath_id_param = OpenApiParameter(
+        name='cablepath_id',
+        location='query',
+        description='Filter results to a specific CablePath by ID.',
+        required=False,
+        type=OpenApiTypes.INT,
+    )
+    _anomaly_type_param = OpenApiParameter(
+        name='anomaly_type',
+        location='query',
+        description=(
+            'Filter by anomaly type: stale_node, loop, endpoint_type_mismatch, '
+            'structural_odd_hops, structural_empty_hop, or structural_empty_path.'
+        ),
+        required=False,
+        type=OpenApiTypes.STR,
+    )
+    serializer_class = serializers.CablePathIntegritySerializer
+
+    def get_view_name(self):
+        return "Cable Path Integrity"
+
+    @extend_schema(
+        parameters=[_cablepath_id_param, _anomaly_type_param],
+        responses={200: serializers.CablePathIntegritySerializer(many=True)},
+    )
+    def list(self, request):
+        from dcim.validation import validate_cablepaths
+
+        queryset = CablePath.objects.all()
+
+        # Optional filter by CablePath ID
+        cablepath_id = request.query_params.get('cablepath_id')
+        if cablepath_id is not None:
+            try:
+                cablepath_id = int(cablepath_id)
+            except (ValueError, TypeError):
+                return Response(
+                    {'error': 'cablepath_id must be an integer.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            queryset = queryset.filter(pk=cablepath_id)
+            if not queryset.exists():
+                raise Http404
+
+        anomalies = validate_cablepaths(queryset=queryset)
+
+        # Optional filter by anomaly type
+        anomaly_type = request.query_params.get('anomaly_type')
+        if anomaly_type:
+            anomalies = [a for a in anomalies if a.anomaly_type.value == anomaly_type]
+
+        data = [anomaly.to_dict() for anomaly in anomalies]
+        return Response({
+            'count': len(data),
+            'results': data,
+        })

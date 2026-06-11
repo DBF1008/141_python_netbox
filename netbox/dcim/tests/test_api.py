@@ -3890,3 +3890,113 @@ class MACAddressTestCase(APIViewTestCases.APIViewTestCase):
                 'mac_address': '00:00:00:00:00:06',
             },
         ]
+
+
+class CablePathIntegrityAPITestCase(APITestCase):
+    """
+    Test the CablePath integrity REST API endpoint.
+    """
+    model = CablePath
+
+    @classmethod
+    def setUpTestData(cls):
+        manufacturer = Manufacturer.objects.create(name='Generic', slug='generic')
+        device_type = DeviceType.objects.create(manufacturer=manufacturer, model='Test Device')
+        role = DeviceRole.objects.create(name='Device Role', slug='device-role')
+        cls.site = Site.objects.create(name='Site', slug='site')
+        cls.device = Device.objects.create(
+            site=cls.site, device_type=device_type, role=role, name='Test Device'
+        )
+
+    def _create_cable(self):
+        if1 = Interface.objects.create(device=self.device, name='eth0', type='1000base-t')
+        if2 = Interface.objects.create(device=self.device, name='eth1', type='1000base-t')
+        cable = Cable(a_terminations=[if1], b_terminations=[if2])
+        cable.save()
+        return cable
+
+    def test_list_clean_paths(self):
+        """
+        GET with no anomalies should return empty results.
+        """
+        self._create_cable()
+
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['count'], 0)
+        self.assertEqual(response.data['results'], [])
+
+    def test_list_with_anomalies(self):
+        """
+        GET should return anomalies when paths are corrupted.
+        """
+        self._create_cable()
+
+        # Corrupt a path by setting it to empty
+        cp = CablePath.objects.first()
+        CablePath.objects.filter(pk=cp.pk).update(path=[], _nodes=[])
+
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertGreater(response.data['count'], 0)
+        self.assertIn('anomaly_type', response.data['results'][0])
+
+    def test_filter_by_cablepath_id(self):
+        """
+        GET with cablepath_id should filter to that path only.
+        """
+        self._create_cable()
+
+        cp = CablePath.objects.first()
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, {'cablepath_id': cp.pk}, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_filter_by_nonexistent_cablepath_id(self):
+        """
+        GET with a nonexistent cablepath_id should return 404.
+        """
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, {'cablepath_id': 999999}, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_filter_by_invalid_cablepath_id(self):
+        """
+        GET with a non-integer cablepath_id should return 400.
+        """
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, {'cablepath_id': 'abc'}, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_filter_by_anomaly_type(self):
+        """
+        GET with anomaly_type should filter results to that type only.
+        """
+        # Create an empty-path anomaly
+        CablePath.objects.create(path=[], is_complete=False)
+
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, {'anomaly_type': 'structural_empty_path'}, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for result in response.data['results']:
+            self.assertEqual(result['anomaly_type'], 'structural_empty_path')
+
+    def test_response_schema(self):
+        """
+        Verify the response contains all expected fields.
+        """
+        CablePath.objects.create(path=[], is_complete=False)
+
+        url = reverse('dcim-api:cablepath-integrity-list')
+        response = self.client.get(url, **self.header)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('count', response.data)
+        self.assertIn('results', response.data)
+        if response.data['results']:
+            result = response.data['results'][0]
+            self.assertIn('cablepath_id', result)
+            self.assertIn('anomaly_type', result)
+            self.assertIn('message', result)
+            self.assertIn('details', result)

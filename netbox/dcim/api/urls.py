@@ -75,6 +75,7 @@ router.register('power-feeds', views.PowerFeedViewSet)
 
 # Miscellaneous
 router.register('connected-device', views.ConnectedDeviceViewSet, basename='connected-device')
+router.register('cablepath-integrity', views.CablePathIntegrityViewSet, basename='cablepath-integrity')
 
 app_name = 'dcim-api'
 urlpatterns = router.urls

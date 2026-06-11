@@ -1152,6 +1152,15 @@ class CablePath(models.Model):
             self.delete()
     retrace.alters_data = True
 
+    def validate(self):
+        """
+        Validate the integrity of this CablePath and return a list of anomalies.
+        Checks for stale node references, loops, endpoint type mismatches, and
+        structural issues.
+        """
+        from dcim.validation import _validate_single_cablepath
+        return _validate_single_cablepath(self)
+
     def get_cable_ids(self):
         """
         Return all Cable IDs within the path.

@@ -17,6 +17,7 @@ from utilities.api import get_serializer_for_model
 
 __all__ = (
     'CableBundleSerializer',
+    'CablePathIntegritySerializer',
     'CablePathSerializer',
     'CableSerializer',
     'CableTerminationSerializer',
@@ -144,3 +145,24 @@ class CabledObjectSerializer(serializers.ModelSerializer):
     @extend_schema_field(serializers.BooleanField)
     def get__occupied(self, obj):
         return obj._occupied
+
+
+class CablePathIntegritySerializer(serializers.Serializer):
+    """
+    Read-only serializer for CablePath integrity anomaly diagnostic output.
+    """
+    cablepath_id = serializers.IntegerField(
+        help_text='ID of the CablePath with the anomaly.',
+    )
+    anomaly_type = serializers.CharField(
+        help_text=(
+            'Type of anomaly: stale_node, loop, endpoint_type_mismatch, '
+            'structural_odd_hops, structural_empty_hop, or structural_empty_path.'
+        ),
+    )
+    message = serializers.CharField(
+        help_text='Human-readable description of the anomaly.',
+    )
+    details = serializers.DictField(
+        help_text='Additional context-specific details about the anomaly.',
+    )

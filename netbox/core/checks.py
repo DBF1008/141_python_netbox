@@ -5,6 +5,7 @@ from django.db import connection
 from django.db.models import Index, UniqueConstraint
 
 __all__ = (
+    'check_cablepath_integrity',
     'check_duplicate_indexes',
     'check_postgresql_version',
     'check_redis_version',
@@ -93,3 +94,36 @@ def check_redis_version(app_configs, **kwargs):
     except Exception:
         pass
     return warnings
+
+
+@register(Tags.models)
+def check_cablepath_integrity(app_configs, **kwargs):
+    """
+    Check for CablePath integrity anomalies including stale node references,
+    loops, endpoint type mismatches, and structural issues.
+    """
+    warnings_list = []
+
+    # Only run if dcim app is loaded
+    if app_configs is not None:
+        app_labels = {app.label for app in app_configs}
+        if 'dcim' not in app_labels:
+            return warnings_list
+
+    try:
+        from dcim.validation import validate_cablepaths
+        anomalies = validate_cablepaths()
+    except Exception:
+        # Database may not be ready during initial checks
+        return warnings_list
+
+    for anomaly in anomalies:
+        warnings_list.append(
+            Warning(
+                anomaly.message,
+                hint='Retrace affected paths via the UI or the trace_paths management command.',
+                id=f'dcim.W{anomaly.anomaly_type.value}',
+            )
+        )
+
+    return warnings_list
