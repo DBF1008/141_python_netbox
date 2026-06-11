@@ -136,6 +136,7 @@ nav:
         - Webhooks: 'integrations/webhooks.md'
         - Synchronized Data: 'integrations/synchronized-data.md'
         - Prometheus Metrics: 'integrations/prometheus-metrics.md'
+        - Health Checks: 'integrations/health-checks.md'
     - Plugins:
         - About Plugins: 'plugins/index.md'
         - Installing a Plugin: 'plugins/installation.md'

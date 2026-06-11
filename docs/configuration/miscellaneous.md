@@ -228,6 +228,42 @@ Toggle the availability Prometheus-compatible metrics at `/metrics`. See the [Pr
 
 ---
 
+## HEALTH_CHECK_ENABLED
+
+Default: `True`
+
+Toggle the availability of the health check endpoint at `/api/health/`. When set to `False`, the endpoint will return an HTTP 404 response. See the [Health Checks](../integrations/health-checks.md) documentation for more details.
+
+---
+
+## HEALTH_CHECK_AUTHENTICATION
+
+Default: `False`
+
+When set to `True`, the health check endpoint will require valid authentication. By default, the endpoint is accessible without authentication to support infrastructure health probes (e.g., Kubernetes liveness/readiness probes, load balancer health checks).
+
+---
+
+## HEALTH_CHECK_CHECKS
+
+Default: `None` (all checks)
+
+A list of health check identifiers to execute. When set to `None`, all registered checks are run. Available identifiers: `database`, `cache`, `rq`, `config`, `release`.
+
+```python
+HEALTH_CHECK_CHECKS = ['database', 'cache', 'rq']
+```
+
+---
+
+## HEALTH_CHECK_SENSITIVITY
+
+Default: `'basic'`
+
+Controls the minimum sensitivity level of checks to include. Set to `'basic'` to include only basic checks (suitable for public-facing probes), or `'detailed'` to include all checks (recommended for internal monitoring).
+
+---
+
 ## PREFER_IPV4
 
 !!! tip "Dynamic Configuration Parameter"

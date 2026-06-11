@@ -131,6 +131,10 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = getattr(configuration, 'FILE_UPLOAD_MAX_MEMORY_SIZ
 GRAPHQL_DEFAULT_VERSION = getattr(configuration, 'GRAPHQL_DEFAULT_VERSION', 1)
 GRAPHQL_MAX_ALIASES = getattr(configuration, 'GRAPHQL_MAX_ALIASES', 10)
 GRAPHQL_MAX_QUERY_DEPTH = getattr(configuration, 'GRAPHQL_MAX_QUERY_DEPTH', None)
+HEALTH_CHECK_ENABLED = getattr(configuration, 'HEALTH_CHECK_ENABLED', True)
+HEALTH_CHECK_AUTHENTICATION = getattr(configuration, 'HEALTH_CHECK_AUTHENTICATION', False)
+HEALTH_CHECK_CHECKS = getattr(configuration, 'HEALTH_CHECK_CHECKS', None)
+HEALTH_CHECK_SENSITIVITY = getattr(configuration, 'HEALTH_CHECK_SENSITIVITY', 'basic')
 HOSTNAME = getattr(configuration, 'HOSTNAME', platform.node())
 HTTP_CLIENT_IP_HEADERS = getattr(configuration, 'HTTP_CLIENT_IP_HEADERS', (
     'HTTP_X_REAL_IP',

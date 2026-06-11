@@ -184,6 +184,13 @@ LOGOUT_REDIRECT_URL = 'home'
 # Expose Prometheus monitoring metrics at the HTTP endpoint '/metrics'
 METRICS_ENABLED = False
 
+# Health check endpoint settings. The /api/health/ endpoint reports the status of critical infrastructure components
+# (database, Redis, RQ workers, etc.). Set HEALTH_CHECK_ENABLED to False to disable the endpoint entirely.
+# HEALTH_CHECK_ENABLED = True
+# HEALTH_CHECK_AUTHENTICATION = False
+# HEALTH_CHECK_CHECKS = None  # Run all checks, or specify a list: ['database', 'cache', 'rq', 'config', 'release']
+# HEALTH_CHECK_SENSITIVITY = 'basic'  # 'basic' or 'detailed'
+
 # Enable installed plugins. Add the name of each plugin to the list.
 PLUGINS = []
 
