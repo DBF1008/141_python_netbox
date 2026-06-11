@@ -184,6 +184,18 @@ LOGOUT_REDIRECT_URL = 'home'
 # Expose Prometheus monitoring metrics at the HTTP endpoint '/metrics'
 METRICS_ENABLED = False
 
+# Expose an anonymous health check endpoint at '/api/health/' for external monitoring systems
+# (Kubernetes probes, Prometheus, load balancers). Set to False to disable the endpoint (HTTP 404).
+# HEALTHCHECK_ENABLED = True
+
+# Detail level for the health check endpoint. 'summary' returns only up/down status per component;
+# 'detailed' additionally exposes versions, counts, and error messages.
+# HEALTHCHECK_DETAIL_LEVEL = 'summary'
+
+# Restrict which checks the health check endpoint runs (e.g. ['database', 'redis_cache',
+# 'redis_tasks', 'rq_workers', 'config', 'release']). Set to None to run all available checks.
+# HEALTHCHECK_CHECKS = None
+
 # Enable installed plugins. Add the name of each plugin to the list.
 PLUGINS = []
 

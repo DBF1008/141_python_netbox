@@ -131,6 +131,9 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = getattr(configuration, 'FILE_UPLOAD_MAX_MEMORY_SIZ
 GRAPHQL_DEFAULT_VERSION = getattr(configuration, 'GRAPHQL_DEFAULT_VERSION', 1)
 GRAPHQL_MAX_ALIASES = getattr(configuration, 'GRAPHQL_MAX_ALIASES', 10)
 GRAPHQL_MAX_QUERY_DEPTH = getattr(configuration, 'GRAPHQL_MAX_QUERY_DEPTH', None)
+HEALTHCHECK_CHECKS = getattr(configuration, 'HEALTHCHECK_CHECKS', None)
+HEALTHCHECK_DETAIL_LEVEL = getattr(configuration, 'HEALTHCHECK_DETAIL_LEVEL', 'summary')
+HEALTHCHECK_ENABLED = getattr(configuration, 'HEALTHCHECK_ENABLED', True)
 HOSTNAME = getattr(configuration, 'HOSTNAME', platform.node())
 HTTP_CLIENT_IP_HEADERS = getattr(configuration, 'HTTP_CLIENT_IP_HEADERS', (
     'HTTP_X_REAL_IP',
@@ -220,6 +223,12 @@ if DISK_BASE_UNIT not in [1000, 1024]:
 RAM_BASE_UNIT = getattr(configuration, 'RAM_BASE_UNIT', 1000)
 if RAM_BASE_UNIT not in [1000, 1024]:
     raise ImproperlyConfigured(f"RAM_BASE_UNIT must be 1000 or 1024 (found {RAM_BASE_UNIT})")
+
+# Validate health check detail level
+if HEALTHCHECK_DETAIL_LEVEL not in ('summary', 'detailed'):
+    raise ImproperlyConfigured(
+        f"HEALTHCHECK_DETAIL_LEVEL must be 'summary' or 'detailed' (found {HEALTHCHECK_DETAIL_LEVEL!r})"
+    )
 
 # Load any dynamic configuration parameters which have been hard-coded in the configuration file
 for param in CONFIG_PARAMS:

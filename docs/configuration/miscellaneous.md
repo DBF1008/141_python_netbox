@@ -161,6 +161,30 @@ The maximum amount (in bytes) of uploaded data that will be held in memory befor
 
 ---
 
+## HEALTHCHECK_CHECKS
+
+Default: `None` (all checks)
+
+Restricts which checks the health check endpoint at `/api/health/` executes. Set this to a list of check names to expose only a subset, or leave it as `None` to run all available checks. Valid check names are `database`, `redis_cache`, `redis_tasks`, `rq_workers`, `config`, and `release`. See the [Health Check](../integrations/health-check.md) documentation for details.
+
+---
+
+## HEALTHCHECK_DETAIL_LEVEL
+
+Default: `'summary'`
+
+Controls how much information the health check endpoint at `/api/health/` exposes. At `'summary'`, each component is reported only as `up` or `down`. At `'detailed'`, the response additionally includes component versions, queue/worker counts, release information, and error messages. Because the endpoint is anonymous, `'summary'` is recommended for publicly reachable deployments.
+
+---
+
+## HEALTHCHECK_ENABLED
+
+Default: `True`
+
+Toggle the availability of the health check endpoint at `/api/health/`. When set to `False`, the endpoint is not registered and returns HTTP 404. See the [Health Check](../integrations/health-check.md) documentation for more details.
+
+---
+
 ## JOB_RETENTION
 
 !!! tip "Dynamic Configuration Parameter"

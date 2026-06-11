@@ -4,6 +4,9 @@ NetBox supports optionally exposing native Prometheus metrics from the applicati
 
 NetBox exposes metrics at the `/metrics` HTTP endpoint, e.g. `https://netbox.local/metrics`. Metric exposition can be toggled with the `METRICS_ENABLED` configuration setting. Metrics are not exposed by default.
 
+!!! tip
+    For a lightweight endpoint that reports the operational status of NetBox's core dependencies (suitable for Kubernetes probes and load balancers), see [Health Check](health-check.md).
+
 ## Metric Types
 
 NetBox makes use of the [django-prometheus](https://github.com/korfuri/django-prometheus) library to export a number of different types of metrics, including:

@@ -9,7 +9,7 @@ from netbox.api.views import APIRootView, AuthenticationCheckView, StatusView
 from netbox.graphql.schema import schema
 from netbox.graphql.views import NetBoxGraphQLView
 from netbox.plugins.urls import plugin_api_patterns, plugin_patterns
-from netbox.views import HomeView, MediaView, SearchView, StaticMediaFailureView, htmx
+from netbox.views import HealthCheckView, HomeView, MediaView, SearchView, StaticMediaFailureView, htmx
 
 _patterns = [
 
@@ -86,6 +86,10 @@ if settings.DEBUG:
 # Prometheus metrics
 if settings.METRICS_ENABLED:
     _patterns.append(path('', include('django_prometheus.urls')))
+
+# Health check
+if settings.HEALTHCHECK_ENABLED:
+    _patterns.append(path('api/health/', HealthCheckView.as_view(), name='api-health'))
 
 # Prepend BASE_PATH
 urlpatterns = [
