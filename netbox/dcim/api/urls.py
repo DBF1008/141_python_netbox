@@ -75,6 +75,7 @@ router.register('power-feeds', views.PowerFeedViewSet)
 
 # Miscellaneous
 router.register('connected-device', views.ConnectedDeviceViewSet, basename='connected-device')
+router.register('cable-path-validation', views.CablePathValidationViewSet, basename='cablepath-validation')
 
 app_name = 'dcim-api'
 urlpatterns = router.urls

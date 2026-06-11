@@ -18,6 +18,7 @@ from utilities.api import get_serializer_for_model
 __all__ = (
     'CableBundleSerializer',
     'CablePathSerializer',
+    'CablePathValidationSerializer',
     'CableSerializer',
     'CableTerminationSerializer',
     'CabledObjectSerializer',
@@ -105,6 +106,17 @@ class CablePathSerializer(serializers.ModelSerializer):
             context = {'request': self.context['request']}
             ret.append(serializer(nodes, nested=True, many=True, context=context).data)
         return ret
+
+
+class CablePathValidationSerializer(serializers.Serializer):
+    """
+    A single integrity problem detected on a CablePath (see dcim.integrity.CablePathIssue).
+    """
+    path_id = serializers.IntegerField(read_only=True)
+    type = serializers.CharField(read_only=True)
+    severity = serializers.CharField(read_only=True)
+    message = serializers.CharField(read_only=True)
+    details = serializers.JSONField(read_only=True)
 
 
 class CabledObjectSerializer(serializers.ModelSerializer):

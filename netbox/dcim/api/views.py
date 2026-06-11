@@ -696,3 +696,53 @@ class ConnectedDeviceViewSet(ViewSet):
 
         # Connected endpoint is none or not an Interface
         raise Http404
+
+
+class CablePathValidationViewSet(ViewSet):
+    """
+    Validate the integrity of CablePath instances and report any problems (broken references, loops,
+    termination-type mismatches, or _nodes/path desynchronization).
+
+    * `list` scans all cable paths; pass `?type=<issue_type>` to filter by problem type.
+    * `retrieve` validates a single cable path by ID and reports whether it is valid.
+    """
+    permission_classes = [IsAuthenticatedOrLoginNotRequired]
+    serializer_class = serializers.CablePathValidationSerializer
+    _type_param = OpenApiParameter(
+        name='type',
+        location='query',
+        description='Filter issues by type (broken_reference, loop, termination_mismatch, nodes_desync)',
+        required=False,
+        type=OpenApiTypes.STR
+    )
+
+    def get_view_name(self):
+        return "Cable Path Validation"
+
+    @extend_schema(
+        parameters=[_type_param],
+        responses={200: serializers.CablePathValidationSerializer(many=True)}
+    )
+    def list(self, request):
+        from dcim.integrity import validate_cablepaths
+
+        issues = validate_cablepaths()
+        issue_type = request.query_params.get(self._type_param.name)
+        if issue_type:
+            issues = [issue for issue in issues if issue.type == issue_type]
+
+        serializer = self.serializer_class([issue.to_dict() for issue in issues], many=True)
+        return Response(serializer.data)
+
+    @extend_schema(
+        parameters=[OpenApiParameter('id', OpenApiTypes.INT, OpenApiParameter.PATH)],
+        responses={200: OpenApiTypes.OBJECT}
+    )
+    def retrieve(self, request, pk=None):
+        cablepath = get_object_or_404(CablePath.objects.all(), pk=pk)
+        issues = [issue.to_dict() for issue in cablepath.validate_integrity()]
+        return Response({
+            'path_id': cablepath.pk,
+            'is_valid': not issues,
+            'issues': self.serializer_class(issues, many=True).data,
+        })

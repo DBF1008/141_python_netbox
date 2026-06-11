@@ -1152,6 +1152,14 @@ class CablePath(models.Model):
             self.delete()
     retrace.alters_data = True
 
+    def validate_integrity(self):
+        """
+        Check this path for integrity problems (broken references, loops, termination-type mismatches, and
+        _nodes/path desynchronization) and return a list of dcim.integrity.CablePathIssue instances.
+        """
+        from dcim.integrity import validate_cablepath
+        return validate_cablepath(self)
+
     def get_cable_ids(self):
         """
         Return all Cable IDs within the path.
