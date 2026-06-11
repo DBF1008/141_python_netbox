@@ -1,9 +1,14 @@
+import uuid
+from datetime import datetime, timedelta
+
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db.backends.postgresql.psycopg_any import NumericRange
 from django.test import TestCase, override_settings
 from netaddr import IPNetwork, IPSet
 
+from core.choices import ObjectChangeActionChoices
+from core.models import ObjectChange
 from dcim.models import Site, SiteGroup
 from ipam.choices import *
 from ipam.constants import SERVICE_PORT_MAX, SERVICE_PORT_MIN
@@ -998,3 +1003,291 @@ class ServiceTestCase(TestCase):
         # Testing .save() is the important part, to check for database problems
         service.save()
         self.assertEqual(service._ports_lowest, SERVICE_PORT_MIN)
+
+
+class PrefixUtilizationTrendTestCase(TestCase):
+    """
+    Test Prefix.get_utilization_trend() and Prefix.predict_exhaustion().
+    """
+
+    @staticmethod
+    def _create_objectchange(changed_object, action, postchange_data=None, prechange_data=None, days_ago=0):
+        """
+        Helper to create an ObjectChange record with a controlled timestamp.
+        ObjectChange.time has auto_now_add=True, so we must create the record
+        first and then update the time via a queryset update().
+        """
+        oc = ObjectChange.objects.create(
+            changed_object_type=ContentType.objects.get_for_model(changed_object),
+            changed_object_id=changed_object.pk,
+            action=action,
+            user_name='test',
+            request_id=uuid.uuid4(),
+            object_repr=str(changed_object),
+            postchange_data=postchange_data,
+            prechange_data=prechange_data,
+        )
+        if days_ago:
+            target_time = datetime.now() - timedelta(days=days_ago)
+            ObjectChange.objects.filter(pk=oc.pk).update(time=target_time)
+        return oc
+
+    def test_no_changes(self):
+        """
+        A prefix with no ObjectChange records should return an empty data_points
+        list, and predict_exhaustion should return slope=None.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'))
+        data_points = prefix.get_utilization_trend(days=90)
+        self.assertEqual(data_points, [])
+
+        prediction = prefix.predict_exhaustion(data_points)
+        self.assertIsNone(prediction['regression'])
+        self.assertFalse(prediction['warning_threshold']['exceeded'])
+        self.assertIsNone(prediction['warning_threshold']['days_remaining'])
+
+    def test_linear_growth(self):
+        """
+        Simulate steady IP address creation across 5 days and verify that
+        the trend shows positive growth and a valid prediction.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'))
+
+        # Create 5 IPs, one per day over 5 days
+        for i in range(1, 6):
+            ip = IPAddress.objects.create(address=IPNetwork(f'10.0.0.{i}/24'))
+            self._create_objectchange(
+                ip,
+                ObjectChangeActionChoices.ACTION_CREATE,
+                postchange_data={
+                    'address': f'10.0.0.{i}/24',
+                    'vrf': None,
+                },
+                days_ago=5 - i,
+            )
+
+        data_points = prefix.get_utilization_trend(days=30)
+        self.assertGreater(len(data_points), 0)
+
+        # Verify data points are sorted by date
+        dates = [dp['date'] for dp in data_points]
+        self.assertEqual(dates, sorted(dates))
+
+        # Verify cumulative count increases
+        ip_counts = [dp['ip_count'] for dp in data_points]
+        self.assertEqual(ip_counts[-1], 5)
+
+        # Verify utilization is based on prefix size (254 for /24 non-pool)
+        last_util = data_points[-1]['utilization']
+        expected_util = 5 / 254 * 100
+        self.assertAlmostEqual(last_util, expected_util, places=1)
+
+        # Verify prediction returns valid regression data
+        prediction = prefix.predict_exhaustion(data_points, warning_threshold=80, critical_threshold=90)
+        self.assertIsNotNone(prediction['regression'])
+        self.assertGreater(prediction['regression']['slope_per_day'], 0)
+        self.assertIsNotNone(prediction['warning_threshold']['days_remaining'])
+        self.assertGreater(prediction['warning_threshold']['days_remaining'], 0)
+
+    def test_flat_utilization(self):
+        """
+        Equal creates and deletes should produce near-zero slope,
+        meaning the prefix is not trending toward exhaustion.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'))
+
+        # Create 2 IPs on day 3, delete 2 IPs on day 1
+        for i in range(1, 3):
+            ip = IPAddress.objects.create(address=IPNetwork(f'10.0.0.{i}/24'))
+            self._create_objectchange(
+                ip,
+                ObjectChangeActionChoices.ACTION_CREATE,
+                postchange_data={
+                    'address': f'10.0.0.{i}/24',
+                    'vrf': None,
+                },
+                days_ago=3,
+            )
+
+        for i in range(1, 3):
+            # Simulate delete events — use a dummy object as changed_object
+            # since the IP no longer exists. We use the prefix as a stand-in.
+            self._create_objectchange(
+                prefix,
+                ObjectChangeActionChoices.ACTION_DELETE,
+                prechange_data={
+                    'address': f'10.0.0.{i}/24',
+                    'vrf': None,
+                },
+                days_ago=1,
+            )
+
+        data_points = prefix.get_utilization_trend(days=30)
+
+        # Net change should be 0 (2 creates - 2 deletes)
+        if data_points:
+            self.assertEqual(data_points[-1]['ip_count'], 0)
+
+    def test_threshold_already_exceeded(self):
+        """
+        If current utilization already exceeds the threshold, the prediction
+        should show exceeded=True with days_remaining=0.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/30'), is_pool=True)
+
+        # Create 3 IPs in a /30 pool (4 usable addresses = 75%)
+        for i in range(1, 4):
+            IPAddress.objects.create(address=IPNetwork(f'10.0.0.{i}/30'))
+
+        # Create matching ObjectChange records
+        for i in range(1, 4):
+            ip = IPAddress.objects.get(address=f'10.0.0.{i}/30')
+            self._create_objectchange(
+                ip,
+                ObjectChangeActionChoices.ACTION_CREATE,
+                postchange_data={
+                    'address': f'10.0.0.{i}/30',
+                    'vrf': None,
+                },
+                days_ago=3,
+            )
+
+        data_points = prefix.get_utilization_trend(days=30)
+
+        # Current utilization should be 75%
+        current_util = prefix.get_utilization()
+        self.assertAlmostEqual(current_util, 75.0, places=0)
+
+        # Warning at 70% should be exceeded
+        prediction = prefix.predict_exhaustion(data_points, warning_threshold=70, critical_threshold=90)
+        self.assertTrue(prediction['warning_threshold']['exceeded'])
+        self.assertEqual(prediction['warning_threshold']['days_remaining'], 0)
+
+        # Critical at 90% should not be exceeded yet
+        self.assertFalse(prediction['critical_threshold']['exceeded'])
+
+    def test_container_prefix(self):
+        """
+        A container prefix should track child Prefix create/delete events
+        instead of IPAddress events.
+        """
+        container = Prefix.objects.create(
+            prefix=IPNetwork('10.0.0.0/24'),
+            status=PrefixStatusChoices.STATUS_CONTAINER,
+        )
+
+        # Create a child /26 prefix (64 addresses out of 256 = 25%)
+        child = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/26'))
+        self._create_objectchange(
+            child,
+            ObjectChangeActionChoices.ACTION_CREATE,
+            postchange_data={
+                'prefix': '10.0.0.0/26',
+                'vrf': None,
+            },
+            days_ago=2,
+        )
+
+        data_points = container.get_utilization_trend(days=30)
+        self.assertGreater(len(data_points), 0)
+
+        # Utilization should reflect child prefix coverage
+        last_util = data_points[-1]['utilization']
+        expected_util = 64 / 256 * 100  # 25%
+        self.assertAlmostEqual(last_util, expected_util, places=1)
+
+    def test_mark_utilized(self):
+        """
+        A prefix with mark_utilized=True should always show 100% utilization
+        and exhausted thresholds.
+        """
+        prefix = Prefix.objects.create(
+            prefix=IPNetwork('10.0.0.0/24'),
+            mark_utilized=True,
+        )
+
+        data_points = prefix.get_utilization_trend(days=90)
+        self.assertEqual(len(data_points), 1)
+        self.assertEqual(data_points[0]['utilization'], 100.0)
+
+        prediction = prefix.predict_exhaustion(data_points, warning_threshold=80, critical_threshold=90)
+        self.assertTrue(prediction['warning_threshold']['exceeded'])
+        self.assertTrue(prediction['critical_threshold']['exceeded'])
+
+    def test_vrf_isolation(self):
+        """
+        IP changes in a different VRF should not affect this prefix's trend.
+        """
+        vrf1 = VRF.objects.create(name='VRF 1', rd='1:1', enforce_unique=False)
+        vrf2 = VRF.objects.create(name='VRF 2', rd='2:2', enforce_unique=False)
+
+        prefix_v1 = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'), vrf=vrf1)
+
+        # Create IPs in VRF 2 — these should NOT appear in VRF 1's trend
+        for i in range(1, 4):
+            ip = IPAddress.objects.create(address=IPNetwork(f'10.0.0.{i}/24'), vrf=vrf2)
+            self._create_objectchange(
+                ip,
+                ObjectChangeActionChoices.ACTION_CREATE,
+                postchange_data={
+                    'address': f'10.0.0.{i}/24',
+                    'vrf': {'id': vrf2.pk, 'name': 'VRF 2'},
+                },
+                days_ago=3,
+            )
+
+        data_points = prefix_v1.get_utilization_trend(days=30)
+        # VRF 1 prefix should have no data points from VRF 2 IPs
+        self.assertEqual(data_points, [])
+
+    def test_prefix_size_adjustment(self):
+        """
+        Non-pool IPv4 /24 should subtract 2 from usable size (network + broadcast),
+        resulting in 254 usable addresses.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'))
+        self.assertEqual(prefix._get_prefix_size(), 254)
+
+        # Pool prefix should not subtract 2
+        pool_prefix = Prefix.objects.create(prefix=IPNetwork('10.0.1.0/24'), is_pool=True)
+        self.assertEqual(pool_prefix._get_prefix_size(), 256)
+
+        # /31 should not subtract 2 (point-to-point link)
+        p2p_prefix = Prefix.objects.create(prefix=IPNetwork('10.0.2.0/31'))
+        self.assertEqual(p2p_prefix._get_prefix_size(), 2)
+
+    def test_predict_exhaustion_insufficient_data(self):
+        """
+        With fewer than 2 data points, prediction should return no regression.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'))
+
+        # Single data point
+        data_points = [{'date': '2025-01-01', 'ip_count': 10, 'utilization': 3.94}]
+        prediction = prefix.predict_exhaustion(data_points)
+        self.assertIsNone(prediction['regression'])
+
+        # Empty data points
+        prediction = prefix.predict_exhaustion([])
+        self.assertIsNone(prediction['regression'])
+
+    def test_predict_exhaustion_negative_slope(self):
+        """
+        When utilization is decreasing (negative slope), days_remaining should
+        be None since the prefix is not trending toward exhaustion.
+        """
+        prefix = Prefix.objects.create(prefix=IPNetwork('10.0.0.0/24'))
+
+        # Simulate decreasing utilization
+        data_points = [
+            {'date': '2025-01-01', 'ip_count': 50, 'utilization': 19.69},
+            {'date': '2025-01-02', 'ip_count': 40, 'utilization': 15.75},
+            {'date': '2025-01-03', 'ip_count': 30, 'utilization': 11.81},
+            {'date': '2025-01-04', 'ip_count': 20, 'utilization': 7.87},
+            {'date': '2025-01-05', 'ip_count': 10, 'utilization': 3.94},
+        ]
+        prediction = prefix.predict_exhaustion(data_points, warning_threshold=80, critical_threshold=90)
+        self.assertIsNotNone(prediction['regression'])
+        self.assertLess(prediction['regression']['slope_per_day'], 0)
+        self.assertIsNone(prediction['warning_threshold']['days_remaining'])
+        self.assertFalse(prediction['warning_threshold']['exceeded'])

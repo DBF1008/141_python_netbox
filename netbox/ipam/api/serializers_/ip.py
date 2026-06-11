@@ -26,6 +26,7 @@ __all__ = (
     'IPRangeSerializer',
     'PrefixLengthSerializer',
     'PrefixSerializer',
+    'PrefixUtilizationTrendSerializer',
 )
 
 
@@ -120,6 +121,31 @@ class AvailablePrefixSerializer(serializers.Serializer):
             'prefix': str(instance),
             'vrf': vrf,
         }
+
+
+class PrefixUtilizationTrendSerializer(serializers.Serializer):
+    """
+    Serializer for prefix utilization trend analysis and exhaustion prediction.
+    """
+    prefix = serializers.CharField()
+    current_utilization = serializers.FloatField()
+    prefix_size = serializers.IntegerField()
+    data_points = serializers.ListField(
+        child=serializers.DictField(),
+        help_text='List of {date, ip_count, utilization} dicts sorted by date'
+    )
+    regression = serializers.DictField(
+        allow_null=True,
+        help_text='OLS regression parameters: {slope_per_day, intercept, r_squared}'
+    )
+    warning_threshold = serializers.DictField(
+        allow_null=True,
+        help_text='Warning alert: {value, days_remaining, exceeded}'
+    )
+    critical_threshold = serializers.DictField(
+        allow_null=True,
+        help_text='Critical alert: {value, days_remaining, exceeded}'
+    )
 
 
 #

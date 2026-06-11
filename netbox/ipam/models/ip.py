@@ -518,6 +518,316 @@ class Prefix(ContactsMixin, GetAvailablePrefixesMixin, CachedScopeMixin, Primary
 
         return min(utilization, 100)
 
+    def _get_prefix_size(self):
+        """
+        Return the number of usable addresses in this prefix, applying the same
+        rules as get_utilization() (subtract network + broadcast for non-pool
+        IPv4 prefixes with mask < /31).
+        """
+        if self.status == PrefixStatusChoices.STATUS_CONTAINER:
+            return self.prefix.size
+        prefix_size = self.prefix.size
+        if self.prefix.version == 4 and self.prefix.prefixlen < 31 and not self.is_pool:
+            prefix_size -= 2
+        return prefix_size
+
+    def get_utilization_trend(self, days=90):
+        """
+        Analyze IP address allocation history within this prefix using
+        ObjectChange records and return a timeline of utilization data points.
+
+        For non-container prefixes, tracks IPAddress create/delete events.
+        For container prefixes, tracks child Prefix create/delete events.
+
+        Returns a list of dicts: [{'date': str, 'ip_count': int, 'utilization': float}, ...]
+        sorted by date ascending.
+        """
+        from datetime import datetime, timedelta
+
+        from core.choices import ObjectChangeActionChoices
+        from core.models import ObjectChange
+
+        if self.mark_utilized:
+            today = datetime.now().date()
+            return [{
+                'date': today.isoformat(),
+                'ip_count': self._get_prefix_size(),
+                'utilization': 100.0,
+            }]
+
+        cutoff = datetime.now() - timedelta(days=days)
+        prefix_size = self._get_prefix_size()
+        if prefix_size <= 0:
+            return []
+
+        addr_prefix = self._get_address_prefix()
+
+        if self.status == PrefixStatusChoices.STATUS_CONTAINER:
+            events = self._get_container_trend_events(
+                ObjectChange, ObjectChangeActionChoices, cutoff, addr_prefix
+            )
+        else:
+            events = self._get_ip_trend_events(
+                ObjectChange, ObjectChangeActionChoices, cutoff, addr_prefix
+            )
+
+        if not events:
+            return []
+
+        # Bucket events by date and compute net change per day
+        daily_changes = {}
+        for event_time, delta in events:
+            day = event_time.date()
+            daily_changes[day] = daily_changes.get(day, 0) + delta
+
+        # Build cumulative timeline
+        sorted_days = sorted(daily_changes.keys())
+        cumulative = 0
+        data_points = []
+        for day in sorted_days:
+            cumulative += daily_changes[day]
+            cumulative = max(0, cumulative)  # Floor at 0
+            utilization = min(float(cumulative) / prefix_size * 100, 100)
+            data_points.append({
+                'date': day.isoformat(),
+                'ip_count': cumulative,
+                'utilization': round(utilization, 2),
+            })
+
+        return data_points
+
+    def _get_ip_trend_events(self, ObjectChange, action_choices, cutoff, addr_prefix):
+        """
+        Query ObjectChange records for IPAddress create/delete events within
+        this prefix. Returns list of (time, delta) tuples where delta is +1
+        for creates and -1 for deletes.
+        """
+        ip_ct = ContentType.objects.get_for_model(IPAddress)
+
+        base_filter = {
+            'changed_object_type': ip_ct,
+            'time__gte': cutoff,
+        }
+        # Use DB-level JSON prefix filter when available to narrow results
+        if addr_prefix:
+            base_filter['postchange_data__address__startswith'] = addr_prefix
+
+        # Fetch create events
+        create_filter = dict(base_filter, action=action_choices.ACTION_CREATE)
+        create_qs = ObjectChange.objects.filter(**create_filter).values_list('time', 'postchange_data')
+
+        # Fetch delete events — prechange_data has the state before deletion
+        delete_filter = dict(base_filter, action=action_choices.ACTION_DELETE)
+        if addr_prefix:
+            delete_filter.pop('postchange_data__address__startswith', None)
+            delete_filter['prechange_data__address__startswith'] = addr_prefix
+        delete_qs = ObjectChange.objects.filter(**delete_filter).values_list('time', 'prechange_data')
+
+        events = []
+
+        for time_val, data in create_qs:
+            addr = self._parse_address_from_change_data(data)
+            if addr is None or addr.ip not in self.prefix:
+                continue
+            if self._change_data_matches_vrf(data):
+                events.append((time_val, 1))
+
+        for time_val, data in delete_qs:
+            addr = self._parse_address_from_change_data(data)
+            if addr is None or addr.ip not in self.prefix:
+                continue
+            if self._change_data_matches_vrf(data):
+                events.append((time_val, -1))
+
+        return events
+
+    def _get_container_trend_events(self, ObjectChange, action_choices, cutoff, addr_prefix):
+        """
+        Query ObjectChange records for child Prefix create/delete events
+        within this container prefix. Returns list of (time, delta) tuples
+        where delta is the number of IPs added (+) or removed (-).
+        """
+        prefix_ct = ContentType.objects.get_for_model(Prefix)
+
+        base_filter = {
+            'changed_object_type': prefix_ct,
+            'time__gte': cutoff,
+        }
+        if addr_prefix:
+            base_filter['postchange_data__prefix__startswith'] = addr_prefix
+
+        create_filter = dict(base_filter, action=action_choices.ACTION_CREATE)
+        create_qs = ObjectChange.objects.filter(**create_filter).values_list('time', 'postchange_data')
+
+        delete_filter = dict(base_filter, action=action_choices.ACTION_DELETE)
+        if addr_prefix:
+            delete_filter.pop('postchange_data__prefix__startswith', None)
+            delete_filter['prechange_data__prefix__startswith'] = addr_prefix
+        delete_qs = ObjectChange.objects.filter(**delete_filter).values_list('time', 'prechange_data')
+
+        events = []
+
+        for time_val, data in create_qs:
+            child_prefix = self._parse_prefix_from_change_data(data)
+            if child_prefix is None or child_prefix == self.prefix:
+                continue
+            if child_prefix.network in self.prefix and child_prefix.broadcast <= self.prefix.broadcast:
+                if self._change_data_matches_vrf(data):
+                    events.append((time_val, child_prefix.size))
+
+        for time_val, data in delete_qs:
+            child_prefix = self._parse_prefix_from_change_data(data)
+            if child_prefix is None or child_prefix == self.prefix:
+                continue
+            if child_prefix.network in self.prefix and child_prefix.broadcast <= self.prefix.broadcast:
+                if self._change_data_matches_vrf(data):
+                    events.append((time_val, -child_prefix.size))
+
+        return events
+
+    def _get_address_prefix(self):
+        """
+        Compute a string prefix for DB-level startswith filtering on IP
+        addresses and prefix strings in ObjectChange JSON data.
+
+        For IPv4 byte-aligned prefixes (/8, /16, /24), returns the common
+        octet prefix (e.g., '10.0.0.' for 10.0.0.0/24).
+        For other cases, returns None (no DB-level prefix filtering).
+        """
+        network = self.prefix.network
+        if self.prefix.version == 4:
+            bits = self.prefix.prefixlen
+            if bits == 8:
+                return f'{network[0]}.'
+            if bits == 16:
+                return f'{network[0]}.{network[1]}.'
+            if bits == 24:
+                return f'{network[0]}.{network[1]}.{network[2]}.'
+        return None
+
+    @staticmethod
+    def _parse_address_from_change_data(data):
+        """Extract and parse an IP address from ObjectChange pre/post data."""
+        if not data or 'address' not in data:
+            return None
+        try:
+            return netaddr.IPNetwork(data['address'])
+        except (netaddr.AddrFormatError, ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def _parse_prefix_from_change_data(data):
+        """Extract and parse a prefix from ObjectChange pre/post data."""
+        if not data or 'prefix' not in data:
+            return None
+        try:
+            return netaddr.IPNetwork(data['prefix'])
+        except (netaddr.AddrFormatError, ValueError, TypeError):
+            return None
+
+    def _change_data_matches_vrf(self, data):
+        """
+        Check if change data represents an object in the same VRF as
+        this prefix. Compares the nested VRF dict's id against self.vrf_id.
+        """
+        if not data:
+            return False
+        vrf_data = data.get('vrf')
+        if self.vrf_id is None:
+            return vrf_data is None
+        if vrf_data is None:
+            return False
+        if isinstance(vrf_data, dict):
+            return vrf_data.get('id') == self.vrf_id
+        return False
+
+    def predict_exhaustion(self, data_points, warning_threshold=80, critical_threshold=90):
+        """
+        Predict when the prefix will reach specified utilization thresholds
+        using OLS linear regression on the trend data points.
+
+        Args:
+            data_points: List of dicts from get_utilization_trend()
+            warning_threshold: Utilization percentage for warning alert (0-100)
+            critical_threshold: Utilization percentage for critical alert (0-100)
+
+        Returns a dict with regression parameters and threshold predictions.
+        """
+        from datetime import datetime
+
+        current_utilization = self.get_utilization()
+
+        result = {
+            'current_utilization': round(current_utilization, 2),
+            'regression': None,
+            'warning_threshold': {
+                'value': warning_threshold,
+                'days_remaining': None,
+                'exceeded': current_utilization >= warning_threshold,
+            },
+            'critical_threshold': {
+                'value': critical_threshold,
+                'days_remaining': None,
+                'exceeded': current_utilization >= critical_threshold,
+            },
+        }
+
+        if not data_points or len(data_points) < 2:
+            return result
+
+        # Extract x (days since first point) and y (utilization) values
+        dates = [datetime.fromisoformat(dp['date']).date() for dp in data_points]
+        first_date = dates[0]
+        x = [(d - first_date).days for d in dates]
+        y = [dp['utilization'] for dp in data_points]
+
+        n = len(x)
+        if n < 2:
+            return result
+
+        # OLS linear regression: y = slope * x + intercept
+        sum_x = sum(x)
+        sum_y = sum(y)
+        sum_xy = sum(xi * yi for xi, yi in zip(x, y))
+        sum_x2 = sum(xi * xi for xi in x)
+
+        denominator = n * sum_x2 - sum_x * sum_x
+        if abs(denominator) < 1e-10:
+            return result
+
+        slope = (n * sum_xy - sum_x * sum_y) / denominator
+        intercept = (sum_y - slope * sum_x) / n
+
+        # R-squared (coefficient of determination)
+        y_mean = sum_y / n
+        ss_tot = sum((yi - y_mean) ** 2 for yi in y)
+        ss_res = sum((yi - (slope * xi + intercept)) ** 2 for xi, yi in zip(x, y))
+        r_squared = 1 - (ss_res / ss_tot) if ss_tot > 1e-10 else 0.0
+
+        result['regression'] = {
+            'slope_per_day': round(slope, 6),
+            'intercept': round(intercept, 4),
+            'r_squared': round(r_squared, 4),
+        }
+
+        # Predict days remaining for each threshold
+        for threshold_key in ('warning_threshold', 'critical_threshold'):
+            threshold_info = result[threshold_key]
+            threshold_value = threshold_info['value']
+
+            if current_utilization >= threshold_value:
+                threshold_info['days_remaining'] = 0
+                threshold_info['exceeded'] = True
+            elif slope > 1e-6:
+                remaining = (threshold_value - current_utilization) / slope
+                threshold_info['days_remaining'] = round(max(0, remaining))
+                threshold_info['exceeded'] = False
+            else:
+                threshold_info['days_remaining'] = None
+                threshold_info['exceeded'] = False
+
+        return result
+
 
 class IPRange(ContactsMixin, PrimaryModel):
     """

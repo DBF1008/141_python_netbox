@@ -9,6 +9,7 @@ from django_pglocks import advisory_lock
 from drf_spectacular.utils import extend_schema
 from netaddr import IPSet
 from rest_framework import status
+from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.routers import APIRootView
@@ -92,7 +93,69 @@ class PrefixViewSet(NetBoxModelViewSet):
     def get_serializer_class(self):
         if self.action == "available_prefixes" and self.request.method == "POST":
             return serializers.PrefixLengthSerializer
+        if self.action == "utilization_trend":
+            return serializers.PrefixUtilizationTrendSerializer
         return super().get_serializer_class()
+
+    @action(detail=True, methods=['get'])
+    def utilization_trend(self, request, pk=None):
+        """
+        Analyze historical IP allocation trends for this prefix using
+        ObjectChange records and predict address exhaustion via linear
+        regression. Supports customizable warning/critical thresholds.
+        """
+        prefix = get_object_or_404(Prefix.objects.restrict(request.user, 'view'), pk=pk)
+
+        # Parse and validate query parameters
+        try:
+            days = int(request.query_params.get('days', 90))
+            if days < 1:
+                raise ValueError
+        except (ValueError, TypeError):
+            return Response(
+                {'detail': _('days must be a positive integer.')},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            warning_threshold = float(request.query_params.get('warning_threshold', 80))
+            if not (0 < warning_threshold <= 100):
+                raise ValueError
+        except (ValueError, TypeError):
+            return Response(
+                {'detail': _('warning_threshold must be a number between 0 and 100.')},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            critical_threshold = float(request.query_params.get('critical_threshold', 90))
+            if not (0 < critical_threshold <= 100):
+                raise ValueError
+        except (ValueError, TypeError):
+            return Response(
+                {'detail': _('critical_threshold must be a number between 0 and 100.')},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data_points = prefix.get_utilization_trend(days=days)
+        prediction = prefix.predict_exhaustion(
+            data_points,
+            warning_threshold=warning_threshold,
+            critical_threshold=critical_threshold,
+        )
+
+        result = {
+            'prefix': str(prefix.prefix),
+            'current_utilization': prediction['current_utilization'],
+            'prefix_size': prefix._get_prefix_size(),
+            'data_points': data_points,
+            'regression': prediction['regression'],
+            'warning_threshold': prediction['warning_threshold'],
+            'critical_threshold': prediction['critical_threshold'],
+        }
+
+        serializer = serializers.PrefixUtilizationTrendSerializer(result, context={'request': request})
+        return Response(serializer.data)
 
 
 class IPRangeViewSet(NetBoxModelViewSet):

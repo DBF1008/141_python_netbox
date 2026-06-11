@@ -663,6 +663,69 @@ class PrefixTestCase(APIViewTestCases.APIViewTestCase):
 
         self.assertTrue(data['data']['tenant_list'])  # tenant returned
 
+    def test_utilization_trend(self):
+        """
+        Test retrieval of utilization trend data for a prefix.
+        """
+        prefix = Prefix.objects.first()
+        url = reverse('ipam-api:prefix-utilization-trend', kwargs={'pk': prefix.pk})
+        self.add_permissions('ipam.view_prefix')
+
+        response = self.client.get(url, **self.header)
+        self.assertHttpStatus(response, status.HTTP_200_OK)
+
+        # Verify response structure
+        self.assertIn('prefix', response.data)
+        self.assertIn('current_utilization', response.data)
+        self.assertIn('prefix_size', response.data)
+        self.assertIn('data_points', response.data)
+        self.assertIn('regression', response.data)
+        self.assertIn('warning_threshold', response.data)
+        self.assertIn('critical_threshold', response.data)
+
+        # Verify threshold defaults
+        self.assertEqual(response.data['warning_threshold']['value'], 80)
+        self.assertEqual(response.data['critical_threshold']['value'], 90)
+
+    def test_utilization_trend_custom_thresholds(self):
+        """
+        Test that custom threshold query parameters override defaults.
+        """
+        prefix = Prefix.objects.first()
+        url = reverse('ipam-api:prefix-utilization-trend', kwargs={'pk': prefix.pk})
+        self.add_permissions('ipam.view_prefix')
+
+        response = self.client.get(
+            url,
+            {'days': 30, 'warning_threshold': 70, 'critical_threshold': 85},
+            **self.header,
+        )
+        self.assertHttpStatus(response, status.HTTP_200_OK)
+        self.assertEqual(response.data['warning_threshold']['value'], 70)
+        self.assertEqual(response.data['critical_threshold']['value'], 85)
+
+    def test_utilization_trend_invalid_params(self):
+        """
+        Test that invalid query parameters return 400.
+        """
+        prefix = Prefix.objects.first()
+        url = reverse('ipam-api:prefix-utilization-trend', kwargs={'pk': prefix.pk})
+        self.add_permissions('ipam.view_prefix')
+
+        # Invalid days
+        response = self.client.get(url, {'days': -1}, **self.header)
+        self.assertHttpStatus(response, status.HTTP_400_BAD_REQUEST)
+
+        response = self.client.get(url, {'days': 'abc'}, **self.header)
+        self.assertHttpStatus(response, status.HTTP_400_BAD_REQUEST)
+
+        # Invalid threshold (out of range)
+        response = self.client.get(url, {'warning_threshold': 0}, **self.header)
+        self.assertHttpStatus(response, status.HTTP_400_BAD_REQUEST)
+
+        response = self.client.get(url, {'critical_threshold': 101}, **self.header)
+        self.assertHttpStatus(response, status.HTTP_400_BAD_REQUEST)
+
 
 class IPRangeTestCase(APIViewTestCases.APIViewTestCase):
     model = IPRange
