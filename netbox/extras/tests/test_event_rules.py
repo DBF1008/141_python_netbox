@@ -546,6 +546,43 @@ class EventRuleTestCase(APITestCase):
         self.assertEqual(event['data']['name'], 'Site 1')
         self.assertIsNone(event['snapshots']['postchange'])
 
+    def test_update_then_delete_coalesces_prechange_to_latest_state(self):
+        """
+        When an object is updated and then deleted within the same request, the
+        coalesced delete event's prechange snapshot must reflect the object's
+        state immediately before deletion (i.e. the updated values), not the
+        state captured when the first (update) event was enqueued.
+        """
+        request = RequestFactory().get(reverse('dcim:site_add'))
+        request.id = uuid.uuid4()
+        request.user = self.user
+
+        site = Site.objects.create(name='Site 1', slug='site-1', description='original')
+
+        # Capture the pre-change state before the object is modified, as the
+        # changelog machinery does at the start of a request.
+        site.snapshot()
+
+        # The object is first updated...
+        site.description = 'updated'
+        queue = {}
+        enqueue_event(queue, site, request, OBJECT_UPDATED)
+
+        event = queue[f'dcim.site:{site.pk}']
+        self.assertEqual(event['snapshots']['prechange']['description'], 'original')
+        self.assertEqual(event['snapshots']['postchange']['description'], 'updated')
+
+        # ...then deleted in the same request, coalescing into a single event.
+        enqueue_event(queue, site, request, OBJECT_DELETED)
+
+        # The event is promoted to a delete with no post-change state.
+        self.assertEqual(event['event_type'], OBJECT_DELETED)
+        self.assertIsNone(event['snapshots']['postchange'])
+
+        # The prechange snapshot must now reflect the updated state (the object's
+        # actual state immediately before deletion), not the original state.
+        self.assertEqual(event['snapshots']['prechange']['description'], 'updated')
+
     @tag('regression')  # #21338
     def test_cable_creation_event_payload_includes_connected_endpoints(self):
         """

@@ -63,6 +63,24 @@ class EventContext(UserDict):
         super().__setitem__('data', serialize_for_event(instance))
         self._serialization_source = None
 
+    def promote_to_delete(self):
+        """
+        Coalesce a previously enqueued create/update event for this object into a
+        delete event.
+
+        The object's true pre-deletion state is the most recent post-change
+        snapshot already recorded for it in this request, not the prechange
+        captured by the first event. Promote that postchange to the prechange
+        snapshot so the coalesced delete reflects the object's actual state
+        immediately before deletion, then clear postchange (deleted objects have
+        no post-change state).
+        """
+        snapshots = self['snapshots']
+        if snapshots.get('postchange') is not None:
+            snapshots['prechange'] = snapshots['postchange']
+        snapshots['postchange'] = None
+        self['event_type'] = OBJECT_DELETED
+
     def __getitem__(self, item):
         if item == 'data' and 'data' not in self:
             # Materialize the payload only when an event consumer asks for it.
@@ -135,14 +153,15 @@ def enqueue_event(queue, instance, request, event_type):
     key = f'{app_label}.{model_name}:{instance.pk}'
 
     if key in queue:
-        queue[key]['snapshots']['postchange'] = get_snapshots(instance, event_type)['postchange']
-
-        # If the object is being deleted, convert any prior update event into a
-        # delete event and freeze the payload before the object (or related
-        # rows) become inaccessible.
+        # If the object is being deleted, coalesce the prior create/update event
+        # for it into a delete event. The object's true pre-deletion state is the
+        # latest post-change snapshot already recorded in this request, which is
+        # promoted to the prechange snapshot before the object (or related rows)
+        # become inaccessible.
         if event_type == OBJECT_DELETED:
-            queue[key]['event_type'] = event_type
+            queue[key].promote_to_delete()
         else:
+            queue[key]['snapshots']['postchange'] = get_snapshots(instance, event_type)['postchange']
             # Keep the public `object` entry stable for compatibility.
             queue[key].refresh_serialization_source(instance)
     else:
@@ -160,7 +179,8 @@ def enqueue_event(queue, instance, request, event_type):
         )
 
     # For delete events, eagerly serialize the payload before the row is gone.
-    # This covers both first-time enqueues and coalesced update→delete promotions.
+    # This covers both first-time enqueues and coalesced create/update→delete
+    # promotions.
     if event_type == OBJECT_DELETED:
         queue[key].freeze_data(instance)
 
